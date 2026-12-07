@@ -706,12 +706,11 @@ def annual_declaration():
 
     if request.method == "POST":
         donor = {k: request.form.get(f"donor_{k}", "").strip() for k in DONOR_FIELDS}
+        columns = ("date", "reason", "departure", "arrival", "km")
         trips = [
-            {"departure": d.strip(), "arrival": a.strip(), "km": k.strip()}
-            for d, a, k in zip(request.form.getlist("trip_departure"),
-                               request.form.getlist("trip_arrival"),
-                               request.form.getlist("trip_km"))
-            if d.strip() or a.strip() or k.strip()
+            dict(zip(columns, (value.strip() for value in row)))
+            for row in zip(*(request.form.getlist(f"trip_{c}") for c in columns))
+            if any(value.strip() for value in row)
         ]
         form = {
             "year": request.form.get("year", type=int),
@@ -745,6 +744,9 @@ def annual_declaration():
             km = parse_number(t["km"])
             if not t["departure"] or not t["arrival"] or km is None or not 0 < km <= 20000:
                 errors.append("départ, arrivée et km de chaque autre déplacement")
+                break
+            if not t["reason"] or not t["date"].startswith(f"{form['year']}-"):
+                errors.append("le motif et une date de l'année déclarée pour chaque autre déplacement")
                 break
             other_km += km
         total_km = round(weekly * weeks + other_km, 1)
@@ -953,7 +955,11 @@ def export_csv():
             if e["details"]:
                 d = json.loads(e["details"])
                 parts = [f"{d['weekly_km']:g} km x {d['weeks']} semaines"] if d["weeks"] else []
-                parts += [f"{t['departure']} → {t['arrival']} ({t['km']} km)" for t in d["trips"]]
+                parts += [
+                    " ".join(filter(None, [t.get("date"), t.get("reason")]))
+                    + f" : {t['departure']} → {t['arrival']} ({t['km']} km)"
+                    for t in d["trips"]
+                ]
                 trajet = " ; ".join(parts)
             else:
                 trajet = f"{e['departure']} → {e['arrival']}" + (" (aller-retour)" if e["round_trip"] else "")

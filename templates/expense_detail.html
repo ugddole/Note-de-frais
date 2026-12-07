@@ -14,7 +14,7 @@
         {% endif %}
         {% if details.trips %}
         <p><strong>Autres déplacements :</strong></p>
-        <ul>{% for t in details.trips %}<li>{{ t.departure }} → {{ t.arrival }} : {{ t.km }} km</li>{% endfor %}</ul>
+        <ul>{% for t in details.trips %}<li>{% if t.date %}{{ t.date }}, {{ t.reason }} : {% endif %}{{ t.departure }} → {{ t.arrival }} : {{ t.km }} km</li>{% endfor %}</ul>
         {% endif %}
         <p><strong>Total de l'année :</strong> {{ details.total_km }} km ({{ expense.fiscal_power }} CV) = <strong>{{ "%.2f"|format(expense.amount)|replace('.', ',') }} €</strong></p>
         {% elif expense.expense_type == 'mileage' %}

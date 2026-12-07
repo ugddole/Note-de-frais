@@ -51,8 +51,10 @@
         <h2>Autres déplacements</h2>
         <p class="muted small">Indique le nombre total de km de chaque déplacement (aller et retour compris).</p>
         <div id="trips">
-            {% for t in form.trips or [{"departure": "", "arrival": "", "km": ""}] %}
+            {% for t in form.trips or [{"date": "", "reason": "", "departure": "", "arrival": "", "km": ""}] %}
             <div class="form-row trip">
+                <label>Date <input type="date" name="trip_date" value="{{ t.date }}"></label>
+                <label>Motif <input type="text" name="trip_reason" value="{{ t.reason }}" placeholder="Ex : compétition, réunion"></label>
                 <label>Lieu de départ <input type="text" name="trip_departure" value="{{ t.departure }}"></label>
                 <label>Lieu d'arrivée <input type="text" name="trip_arrival" value="{{ t.arrival }}"></label>
                 <label>Nombre de km <input type="number" name="trip_km" step="0.1" min="0" value="{{ t.km }}"></label>
