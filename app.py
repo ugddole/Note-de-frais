@@ -33,6 +33,8 @@ from flask import (
 from werkzeug.security import generate_password_hash, check_password_hash
 from werkzeug.utils import secure_filename
 
+from cerfa import build_receipt
+
 # ----------------------------------------------------------------------------
 # Configuration
 # ----------------------------------------------------------------------------
@@ -46,6 +48,11 @@ DB_PATH = os.path.join(STORAGE_DIR, "notes_de_frais.db")
 UPLOAD_DIR = os.path.join(STORAGE_DIR, "uploads")
 ALLOWED_EXTENSIONS = {"png", "jpg", "jpeg", "webp", "heic", "pdf"}
 MAX_CONTENT_LENGTH = 12 * 1024 * 1024  # 12 Mo par photo
+RECEIPT_DIR = os.path.join(STORAGE_DIR, "recus_fiscaux")
+
+# Informations de l'association reportées sur le reçu fiscal (Cerfa 2041-RD)
+ORG_FIELDS = ("name", "registration", "street_number", "street", "zip", "city", "country", "purpose")
+DONOR_FIELDS = ("last_name", "first_name", "street_number", "street", "zip", "city", "country")
 
 CATEGORIES = [
     "Fournitures", "Déplacement", "Repas", "Matériel sportif",
@@ -69,6 +76,8 @@ DEFAULT_MILEAGE_RATES = [
 app = Flask(__name__)
 app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY", "change-moi-en-production")
 app.config["MAX_CONTENT_LENGTH"] = MAX_CONTENT_LENGTH
+app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+os.makedirs(RECEIPT_DIR, exist_ok=True)
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 
 
@@ -149,6 +158,35 @@ def init_db():
         if col not in expense_cols:
             db.execute(f"ALTER TABLE expenses ADD COLUMN {col} {ddl}")
 
+    # Migration : abandon de frais et reçus fiscaux
+    expense_cols = [row[1] for row in db.execute("PRAGMA table_info(expenses)").fetchall()]
+    for col, ddl in {
+        "waived": "INTEGER NOT NULL DEFAULT 0",  # 1 = renonce au remboursement (don)
+        "waived_at": "TEXT",
+        "electric": "INTEGER NOT NULL DEFAULT 0",
+        "receipt_id": "INTEGER",
+    }.items():
+        if col not in expense_cols:
+            db.execute(f"ALTER TABLE expenses ADD COLUMN {col} {ddl}")
+    db.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS organisation (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS donors (
+            user_id INTEGER PRIMARY KEY, last_name TEXT, first_name TEXT, street_number TEXT,
+            street TEXT, zip TEXT, city TEXT, country TEXT
+        );
+        CREATE TABLE IF NOT EXISTS receipts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            number TEXT UNIQUE NOT NULL,
+            user_id INTEGER NOT NULL,
+            year INTEGER NOT NULL,
+            amount REAL NOT NULL,
+            issued_at TEXT NOT NULL,
+            cancelled_at TEXT
+        );
+        """
+    )
+
     # Barème par défaut au premier lancement
     if db.execute("SELECT COUNT(*) FROM mileage_rates").fetchone()[0] == 0:
         db.executemany(
@@ -180,7 +218,7 @@ def login_required(view):
     def wrapped(*args, **kwargs):
         if not current_user():
             flash("Merci de te connecter.", "warning")
-            return redirect(url_for("login"))
+            return redirect(url_for("login", next=request.path))
         return view(*args, **kwargs)
     return wrapped
 
@@ -204,6 +242,21 @@ def get_mileage_rates():
     return get_db().execute(
         "SELECT * FROM mileage_rates ORDER BY sort_order, code"
     ).fetchall()
+
+
+def get_organisation():
+    rows = get_db().execute("SELECT key, value FROM organisation").fetchall()
+    org = {k: "" for k in ORG_FIELDS}
+    org["country"] = "France"
+    org.update({r["key"]: r["value"] for r in rows})
+    return org
+
+
+def get_donor(user_id):
+    row = get_db().execute("SELECT * FROM donors WHERE user_id = ?", (user_id,)).fetchone()
+    donor = {k: (row[k] if row else "") or "" for k in DONOR_FIELDS}
+    donor["country"] = donor["country"] or "France"
+    return donor
 
 
 def parse_number(raw):
@@ -393,6 +446,10 @@ def login():
         if user and check_password_hash(user["password_hash"], password):
             session["user_id"] = user["id"]
             flash(f"Bienvenue, {user['full_name']} !", "success")
+            target = request.args.get("next", "")
+            # uniquement une page de cette appli (pas d'adresse externe)
+            if re.fullmatch(r"/[A-Za-z0-9\-]+(/[A-Za-z0-9\-]+)*", target):
+                return redirect(target)
             return redirect(url_for("dashboard"))
         flash("Email ou mot de passe incorrect.", "danger")
 
@@ -538,10 +595,12 @@ def submit_mileage():
         "expense_date": datetime.now().strftime("%Y-%m-%d"),
         "departure": "", "arrival": "", "distance_km": "",
         "round_trip": True, "fiscal_power": last["fiscal_power"] if last else "",
-        "description": "",
+        "description": "", "electric": False, "waived": False,
     }
+    donor = get_donor(user["id"])
 
     if request.method == "POST":
+        donor = {k: request.form.get(f"donor_{k}", "").strip() for k in DONOR_FIELDS}
         form = {
             "expense_date": request.form.get("expense_date", ""),
             "departure": request.form.get("departure", "").strip(),
@@ -550,6 +609,8 @@ def submit_mileage():
             "round_trip": request.form.get("round_trip") == "1",
             "fiscal_power": request.form.get("fiscal_power", ""),
             "description": request.form.get("description", "").strip(),
+            "electric": request.form.get("electric") == "1",
+            "waived": request.form.get("waived") == "1",
         }
         distance = parse_number(form["distance_km"])
         rate_row = rates_by_code.get(form["fiscal_power"])
@@ -563,12 +624,16 @@ def submit_mileage():
             errors.append("une distance valide (en km)")
         if not rate_row:
             errors.append("la puissance fiscale du véhicule")
+        if form["waived"] and not all(donor[k] for k in ("last_name", "first_name", "street", "zip", "city")):
+            errors.append("ton nom, prénom et adresse (pour le reçu fiscal)")
 
         if errors:
             flash("Merci de renseigner " + ", ".join(errors) + ".", "danger")
         else:
             total_km = distance * (2 if form["round_trip"] else 1)
             rate = rate_row["rate"]
+            if form["electric"]:
+                rate = round(rate * 1.2, 4)  # majoration de 20 % des véhicules électriques
             amount = round(total_km * rate, 2)
             db.execute(
                 """INSERT INTO expenses
@@ -581,11 +646,24 @@ def submit_mileage():
                     round(distance, 1), 1 if form["round_trip"] else 0, form["fiscal_power"], rate,
                 ),
             )
+            expense_id = db.execute("SELECT last_insert_rowid()").fetchone()[0]
+            if form["electric"]:
+                db.execute("UPDATE expenses SET electric = 1 WHERE id = ?", (expense_id,))
+            if form["waived"]:
+                db.execute(
+                    "UPDATE expenses SET waived = 1, waived_at = ? WHERE id = ?",
+                    (datetime.now().strftime("%Y-%m-%d"), expense_id),
+                )
+                db.execute(
+                    f"INSERT OR REPLACE INTO donors (user_id, {', '.join(DONOR_FIELDS)}) "
+                    f"VALUES (?{', ?' * len(DONOR_FIELDS)})",
+                    (user["id"], *[donor[k] for k in DONOR_FIELDS]),
+                )
             db.commit()
             flash(f"Frais kilométriques envoyés au trésorier : {amount:.2f} € ✅", "success")
             return redirect(url_for("member_dashboard"))
 
-    return render_template("submit_mileage.html", rates=rates, form=form)
+    return render_template("submit_mileage.html", rates=rates, form=form, donor=donor)
 
 
 @app.route("/bareme-km", methods=["GET", "POST"])
@@ -694,6 +772,13 @@ def update_expense_status(expense_id):
         return redirect(url_for("treasurer_dashboard"))
 
     db = get_db()
+    expense = db.execute("SELECT * FROM expenses WHERE id = ?", (expense_id,)).fetchone()
+    if expense and expense["receipt_id"]:
+        flash("Un reçu fiscal a été émis pour cette note : annule d'abord le reçu.", "danger")
+        return redirect(url_for("expense_detail", expense_id=expense_id))
+    if expense and expense["waived"] and new_status == "reimbursed":
+        flash("Le bénévole a renoncé au remboursement : cette note ne peut pas être remboursée.", "danger")
+        return redirect(url_for("expense_detail", expense_id=expense_id))
     db.execute(
         "UPDATE expenses SET status = ?, reviewer_comment = ?, reviewed_at = ? WHERE id = ?",
         (new_status, comment, datetime.utcnow().isoformat(), expense_id),
@@ -717,15 +802,16 @@ def export_csv():
     writer.writerow([
         "Date", "Membre", "Email", "RIB", "Catégorie", "Description",
         "Trajet", "Km total", "Puissance (CV)", "Taux (€/km)",
-        "Montant (€)", "Statut", "Commentaire",
+        "Montant (€)", "Statut", "Commentaire", "Abandon de frais", "N° reçu fiscal",
     ])
+    numbers = {r["id"]: r["number"] for r in db.execute("SELECT id, number FROM receipts")}
     for e in expenses:
         is_mileage = e["expense_type"] == "mileage"
         if is_mileage:
             km_total = (e["distance_km"] or 0) * (2 if e["round_trip"] else 1)
             trajet = f"{e['departure']} → {e['arrival']}" + (" (aller-retour)" if e["round_trip"] else "")
         writer.writerow([
-            e["expense_date"], e["full_name"], e["email"], e["rib"] or "", e["category"],
+            e["expense_date"], e["full_name"], e["email"], "" if e["waived"] else e["rib"] or "", e["category"],
             e["description"] or "",
             trajet if is_mileage else "",
             f"{km_total:.1f}".replace(".", ",") if is_mileage else "",
@@ -733,6 +819,7 @@ def export_csv():
             f"{e['rate_per_km']:.3f}".replace(".", ",") if is_mileage and e["rate_per_km"] is not None else "",
             f"{e['amount']:.2f}" if e["amount"] else "",
             e["status"], e["reviewer_comment"] or "",
+            "oui" if e["waived"] else "", numbers.get(e["receipt_id"], ""),
         ])
 
     return Response(
@@ -740,6 +827,116 @@ def export_csv():
         mimetype="text/csv",
         headers={"Content-Disposition": "attachment; filename=notes_de_frais.csv"},
     )
+
+
+# ----------------------------------------------------------------------------
+# Routes : reçus fiscaux (Cerfa 2041-RD)
+# ----------------------------------------------------------------------------
+
+@app.route("/recus-fiscaux")
+@treasurer_required
+def receipts():
+    db = get_db()
+    to_issue = db.execute(
+        """SELECT e.user_id, u.full_name, substr(e.waived_at, 1, 4) AS year,
+                  COUNT(*) AS n, SUM(e.amount) AS total
+           FROM expenses e JOIN users u ON u.id = e.user_id
+           WHERE e.waived = 1 AND e.status = 'approved' AND e.receipt_id IS NULL
+           GROUP BY e.user_id, year ORDER BY year, u.full_name"""
+    ).fetchall()
+    issued = db.execute(
+        """SELECT r.*, u.full_name FROM receipts r JOIN users u ON u.id = r.user_id
+           ORDER BY r.id DESC"""
+    ).fetchall()
+    # Au-delà de 5 000 km dans l'année, le barème change
+    over_limit = db.execute(
+        """SELECT u.full_name, substr(e.expense_date, 1, 4) AS year,
+                  SUM(e.distance_km * (CASE WHEN e.round_trip THEN 2 ELSE 1 END)) AS km
+           FROM expenses e JOIN users u ON u.id = e.user_id
+           WHERE e.expense_type = 'mileage' AND e.status != 'rejected'
+           GROUP BY e.user_id, year HAVING km > 5000"""
+    ).fetchall()
+    return render_template(
+        "receipts.html", to_issue=to_issue, issued=issued, over_limit=over_limit,
+        org=get_organisation(),
+    )
+
+
+@app.route("/recus-fiscaux/association", methods=["POST"])
+@treasurer_required
+def save_organisation():
+    db = get_db()
+    for key in ORG_FIELDS:
+        db.execute(
+            "INSERT OR REPLACE INTO organisation (key, value) VALUES (?, ?)",
+            (key, request.form.get(key, "").strip()),
+        )
+    db.commit()
+    flash("Informations de l'association enregistrées.", "success")
+    return redirect(url_for("receipts"))
+
+
+@app.route("/recus-fiscaux/emettre", methods=["POST"])
+@treasurer_required
+def issue_receipt():
+    db = get_db()
+    user_id = request.form.get("user_id", type=int)
+    year = request.form.get("year", type=int)
+    org = get_organisation()
+    if not all(org[k] for k in ("name", "registration", "street", "zip", "city", "purpose")):
+        flash("Complète d'abord les informations de l'association.", "danger")
+        return redirect(url_for("receipts"))
+
+    db.execute("BEGIN IMMEDIATE")  # évite deux reçus pour les mêmes notes (double clic)
+    notes = db.execute(
+        """SELECT * FROM expenses WHERE user_id = ? AND waived = 1 AND status = 'approved'
+           AND receipt_id IS NULL AND substr(waived_at, 1, 4) = ?""",
+        (user_id, str(year)),
+    ).fetchall()
+    if not notes:
+        db.rollback()
+        flash("Aucune note validée à inclure dans un reçu.", "warning")
+        return redirect(url_for("receipts"))
+
+    amount = round(sum(n["amount"] for n in notes), 2)
+    seq = db.execute("SELECT COUNT(*) FROM receipts WHERE year = ?", (year,)).fetchone()[0] + 1
+    number = f"{year}-{seq:03d}"
+    pdf = build_receipt(org, get_donor(user_id), number, amount, max(n["waived_at"] for n in notes))
+    with open(os.path.join(RECEIPT_DIR, f"{number}.pdf"), "wb") as f:
+        f.write(pdf)
+    receipt_id = db.execute(
+        "INSERT INTO receipts (number, user_id, year, amount, issued_at) VALUES (?, ?, ?, ?, ?)",
+        (number, user_id, year, amount, datetime.now().strftime("%Y-%m-%d")),
+    ).lastrowid
+    db.executemany(
+        "UPDATE expenses SET receipt_id = ? WHERE id = ?", [(receipt_id, n["id"]) for n in notes]
+    )
+    db.commit()
+    flash(f"Reçu {number} créé. Télécharge-le, signe-le et remets-le au bénévole.", "success")
+    return redirect(url_for("receipts"))
+
+
+@app.route("/recus-fiscaux/<int:receipt_id>.pdf")
+@treasurer_required
+def download_receipt(receipt_id):
+    row = get_db().execute("SELECT number FROM receipts WHERE id = ?", (receipt_id,)).fetchone()
+    if not row:
+        flash("Reçu introuvable.", "danger")
+        return redirect(url_for("receipts"))
+    return send_from_directory(RECEIPT_DIR, f"{row['number']}.pdf", as_attachment=True,
+                               download_name=f"recu-fiscal-{row['number']}.pdf")
+
+
+@app.route("/recus-fiscaux/<int:receipt_id>/annuler", methods=["POST"])
+@treasurer_required
+def cancel_receipt(receipt_id):
+    db = get_db()
+    db.execute("UPDATE receipts SET cancelled_at = ? WHERE id = ?",
+               (datetime.now().strftime("%Y-%m-%d"), receipt_id))
+    db.execute("UPDATE expenses SET receipt_id = NULL WHERE receipt_id = ?", (receipt_id,))
+    db.commit()
+    flash("Reçu annulé (son numéro n'est pas réutilisé).", "success")
+    return redirect(url_for("receipts"))
 
 
 # ----------------------------------------------------------------------------

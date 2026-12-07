@@ -71,6 +71,13 @@ moment de la saisie : modifier le barème ne change pas les notes déjà
 envoyées. Le trajet, les km, la puissance et le taux apparaissent dans
 l'export CSV.
 
+### Abandon de frais et reçu fiscal (Cerfa 2041-RD)
+
+1. Le trésorier renseigne une fois l'association dans **Reçus fiscaux**.
+2. Le bénévole saisit ses km et coche « Je renonce expressément au remboursement ».
+3. Le trésorier valide la note, puis crée le reçu (un par bénévole et par année
+   de renonciation). Le PDF est à dater, signer et remettre au bénévole.
+
 ## Déploiement sur Railway
 
 Le projet contient déjà les fichiers nécessaires (`Procfile`, `nixpacks.toml`,

@@ -1,0 +1,79 @@
+{% extends "base.html" %}
+{% block title %}Reçus fiscaux{% endblock %}
+{% block content %}
+<h1>Reçus fiscaux (Cerfa 2041-RD)</h1>
+
+{% for o in over_limit %}
+<div class="flash flash-warning">{{ o.full_name }} dépasse 5 000 km en {{ o.year }} ({{ o.km|round|int }} km) : le barème appliqué n'est plus le bon, vérifie avant d'émettre un reçu.</div>
+{% endfor %}
+
+<h2>À émettre</h2>
+{% if to_issue %}
+<table class="table">
+    <thead><tr><th>Bénévole</th><th>Année</th><th>Notes</th><th>Montant</th><th></th></tr></thead>
+    <tbody>
+    {% for t in to_issue %}
+    <tr>
+        <td>{{ t.full_name }}</td><td>{{ t.year }}</td><td>{{ t.n }}</td>
+        <td>{{ "%.2f"|format(t.total) }} €</td>
+        <td>
+            <form method="post" action="{{ url_for('issue_receipt') }}">
+                <input type="hidden" name="user_id" value="{{ t.user_id }}">
+                <input type="hidden" name="year" value="{{ t.year }}">
+                <button class="btn btn-primary btn-small">Créer le reçu</button>
+            </form>
+        </td>
+    </tr>
+    {% endfor %}
+    </tbody>
+</table>
+{% else %}
+<p class="muted">Aucune note validée avec abandon de frais en attente de reçu.</p>
+{% endif %}
+
+<h2>Reçus créés</h2>
+{% if issued %}
+<table class="table">
+    <thead><tr><th>N°</th><th>Bénévole</th><th>Montant</th><th>Créé le</th><th></th></tr></thead>
+    <tbody>
+    {% for r in issued %}
+    <tr>
+        <td>{{ r.number }}</td><td>{{ r.full_name }}</td><td>{{ "%.2f"|format(r.amount) }} €</td><td>{{ r.issued_at }}</td>
+        <td>
+        {% if r.cancelled_at %}
+            Annulé le {{ r.cancelled_at }}
+        {% else %}
+            <a class="btn btn-ghost btn-small" href="{{ url_for('download_receipt', receipt_id=r.id) }}">⬇ PDF</a>
+            <form method="post" action="{{ url_for('cancel_receipt', receipt_id=r.id) }}" onsubmit="return confirm('Annuler ce reçu ?')" style="display:inline">
+                <button class="btn btn-ghost btn-small">Annuler</button>
+            </form>
+        {% endif %}
+        </td>
+    </tr>
+    {% endfor %}
+    </tbody>
+</table>
+{% else %}
+<p class="muted">Aucun reçu pour l'instant.</p>
+{% endif %}
+
+<div class="card">
+    <h2>L'association (reporté sur chaque reçu)</h2>
+    <p class="muted small">Le reçu coche : organisme d'intérêt général, association loi 1901, article 200 du CGI, forme du don « Autres », nature « frais engagés par les bénévoles ».</p>
+    <form method="post" action="{{ url_for('save_organisation') }}">
+        <label>Nom ou dénomination <input type="text" name="name" value="{{ org.name }}" required></label>
+        <label>Numéro SIREN ou RNA <input type="text" name="registration" value="{{ org.registration }}" required></label>
+        <div class="form-row">
+            <label>N° <input type="text" name="street_number" value="{{ org.street_number }}"></label>
+            <label>Rue <input type="text" name="street" value="{{ org.street }}" required></label>
+        </div>
+        <div class="form-row">
+            <label>Code postal <input type="text" name="zip" value="{{ org.zip }}" required></label>
+            <label>Commune <input type="text" name="city" value="{{ org.city }}" required></label>
+            <label>Pays <input type="text" name="country" value="{{ org.country }}"></label>
+        </div>
+        <label>Objet de l'association <input type="text" name="purpose" value="{{ org.purpose }}" maxlength="180" required></label>
+        <button type="submit" class="btn btn-primary">Enregistrer</button>
+    </form>
+</div>
+{% endblock %}

@@ -14,11 +14,13 @@
             {% if current_user.role == 'member' %}
                 <a href="{{ url_for('member_dashboard') }}">Mes notes</a>
                 <a href="{{ url_for('submit_expense') }}">+ Nouvelle note</a>
+                <a href="{{ url_for('submit_mileage') }}">🚗 Mes km</a>
             {% else %}
                 <a href="{{ url_for('treasurer_dashboard') }}">Trésorerie</a>
                 <a href="{{ url_for('submit_expense') }}">+ Nouvelle note</a>
                 <a href="{{ url_for('admin_users') }}">Membres</a>
                 <a href="{{ url_for('mileage_rates') }}">Barème km</a>
+                <a href="{{ url_for('receipts') }}">Reçus fiscaux</a>
             {% endif %}
             <span class="whoami">{{ current_user.full_name }}</span>
             <a href="{{ url_for('logout') }}">Déconnexion</a>

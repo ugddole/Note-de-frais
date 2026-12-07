@@ -43,14 +43,42 @@
             Aller-retour (la distance est doublée)
         </label>
 
-        <label>Motif du déplacement (optionnel)
-            <input type="text" name="description" value="{{ form.description }}" placeholder="Ex : compétition régionale, accompagnement des gyms">
+        <label class="checkbox-label">
+            <input type="checkbox" name="electric" value="1" id="electric" {{ 'checked' if form.electric }}>
+            Véhicule 100 % électrique (barème majoré de 20 %)
+        </label>
+
+        <label>Motif du déplacement
+            <input type="text" name="description" value="{{ form.description }}" placeholder="Ex : compétition régionale, accompagnement des gyms" required>
         </label>
 
         <div class="mileage-total" id="mileage-total" aria-live="polite">
             <span class="muted small" id="mileage-calc">Renseigne la distance et la puissance pour voir le montant.</span>
             <span class="stat-value" id="mileage-amount"></span>
         </div>
+
+        <label class="checkbox-label">
+            <input type="checkbox" name="waived" value="1" id="waived" {{ 'checked' if form.waived }}>
+            Je renonce expressément au remboursement de ces frais et les laisse à l'association en tant que don.
+        </label>
+        <p class="muted small">En échange, l'association te délivre un reçu fiscal. La réduction d'impôt ne concerne que les personnes imposables.</p>
+
+        <fieldset id="donor">
+            <legend>Tes coordonnées pour le reçu fiscal</legend>
+            <div class="form-row">
+                <label>Nom <input type="text" name="donor_last_name" value="{{ donor.last_name }}" data-req></label>
+                <label>Prénom <input type="text" name="donor_first_name" value="{{ donor.first_name }}" data-req></label>
+            </div>
+            <div class="form-row">
+                <label>N° <input type="text" name="donor_street_number" value="{{ donor.street_number }}"></label>
+                <label>Rue <input type="text" name="donor_street" value="{{ donor.street }}" data-req></label>
+            </div>
+            <div class="form-row">
+                <label>Code postal <input type="text" name="donor_zip" value="{{ donor.zip }}" data-req></label>
+                <label>Commune <input type="text" name="donor_city" value="{{ donor.city }}" data-req></label>
+                <label>Pays <input type="text" name="donor_country" value="{{ donor.country }}"></label>
+            </div>
+        </fieldset>
 
         <button type="submit" class="btn btn-primary">Envoyer au trésorier</button>
         <a href="{{ url_for('submit_expense') }}" class="btn btn-ghost">Annuler</a>
@@ -69,7 +97,8 @@
     function update() {
         const d = parseFloat((dist.value || "").replace(",", "."));
         const opt = power.options[power.selectedIndex];
-        const rate = opt ? parseFloat(opt.dataset.rate) : NaN;
+        let rate = opt ? parseFloat(opt.dataset.rate) : NaN;
+        if (electric.checked) rate = Math.round(rate * 1.2 * 10000) / 10000;
         if (!(d > 0) || isNaN(rate)) {
             calc.textContent = "Renseigne la distance et la puissance pour voir le montant.";
             amount.textContent = "";
@@ -79,7 +108,16 @@
         calc.textContent = fmt(km, 1) + " km × " + fmt(rate, 3) + " €/km =";
         amount.textContent = fmt(Math.round(km * rate * 100) / 100, 2) + " €";
     }
-    [dist, power, rt].forEach(el => el.addEventListener("input", update));
+    const electric = document.getElementById("electric");
+    const waived = document.getElementById("waived");
+    const donor = document.getElementById("donor");
+    function toggleDonor() {
+        donor.hidden = !waived.checked;
+        donor.querySelectorAll("[data-req]").forEach(i => i.required = waived.checked);
+    }
+    waived.addEventListener("change", toggleDonor);
+    toggleDonor();
+    [dist, power, rt, electric].forEach(el => el.addEventListener("input", update));
     power.addEventListener("change", update);
     update();
 })();

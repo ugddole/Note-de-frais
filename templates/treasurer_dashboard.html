@@ -68,7 +68,7 @@
             <td><span class="badge badge-{{ e.status }}">{{ {
                 'pending': 'En attente', 'approved': 'Validée',
                 'rejected': 'Refusée', 'reimbursed': 'Remboursée'
-            }[e.status] }}</span></td>
+            }[e.status] }}</span>{% if e.waived %} 🎁 don{% endif %}</td>
         </tr>
         {% endfor %}
     </tbody>

@@ -28,6 +28,10 @@
         <p><strong>Date de la dépense :</strong> {{ expense.expense_date }}</p>
         <p><strong>Catégorie :</strong> {{ expense.category }}</p>
         <p><strong>Description :</strong> {{ expense.description or "—" }}</p>
+        {% if expense.waived %}
+        <p><strong>🎁 Abandon de frais :</strong> renonciation au remboursement déclarée le {{ expense.waived_at }}{% if expense.receipt_id %} (reçu fiscal émis){% endif %}</p>
+        {% endif %}
+        {% if expense.electric %}<p>Véhicule électrique : barème majoré de 20 %.</p>{% endif %}
         <p><strong>Montant :</strong> {{ "%.2f"|format(expense.amount) if expense.amount else "—" }} €</p>
         <p><strong>Statut :</strong>
             <span class="badge badge-{{ expense.status }}">{{ {
@@ -48,7 +52,7 @@
             <div class="btn-row">
                 <button type="submit" name="status" value="approved" class="btn btn-success">Valider</button>
                 <button type="submit" name="status" value="rejected" class="btn btn-danger">Refuser</button>
-                <button type="submit" name="status" value="reimbursed" class="btn btn-primary">Marquer remboursée</button>
+                {% if not expense.waived %}<button type="submit" name="status" value="reimbursed" class="btn btn-primary">Marquer remboursée</button>{% endif %}
                 <button type="submit" name="status" value="pending" class="btn btn-ghost">Remettre en attente</button>
             </div>
         </form>
