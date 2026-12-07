@@ -12,10 +12,11 @@
         {% if current_user %}
         <nav>
             {% if current_user.role == 'member' %}
+                <a href="{{ url_for('annual_declaration') }}">🚗 Calcul km</a>
                 <a href="{{ url_for('member_dashboard') }}">Mes notes</a>
                 <a href="{{ url_for('submit_expense') }}">+ Nouvelle note</a>
-                <a href="{{ url_for('submit_mileage') }}">🚗 Mes km</a>
             {% else %}
+                <a href="{{ url_for('annual_declaration') }}">🚗 Calcul km</a>
                 <a href="{{ url_for('treasurer_dashboard') }}">Trésorerie</a>
                 <a href="{{ url_for('submit_expense') }}">+ Nouvelle note</a>
                 <a href="{{ url_for('admin_users') }}">Membres</a>

@@ -5,7 +5,19 @@
 
 <div class="detail-grid">
     <div class="card">
-        {% if expense.expense_type == 'mileage' %}
+        {% if details %}
+        <h2>🚗 Déclaration annuelle {{ details.year }}</h2>
+        <p><strong>Fonction :</strong> {{ details.role }}</p>
+        {% if details.weeks %}
+        <p><strong>Jours de présence :</strong> {{ details.days|join(", ") }}</p>
+        <p><strong>Trajets réguliers :</strong> {{ details.weekly_km }} km × {{ details.weeks }} semaines = {{ (details.total_km - details.other_km)|round(1) }} km</p>
+        {% endif %}
+        {% if details.trips %}
+        <p><strong>Autres déplacements :</strong></p>
+        <ul>{% for t in details.trips %}<li>{{ t.departure }} → {{ t.arrival }} : {{ t.km }} km</li>{% endfor %}</ul>
+        {% endif %}
+        <p><strong>Total de l'année :</strong> {{ details.total_km }} km ({{ expense.fiscal_power }} CV) = <strong>{{ "%.2f"|format(expense.amount)|replace('.', ',') }} €</strong></p>
+        {% elif expense.expense_type == 'mileage' %}
         <h2>🚗 Frais kilométriques</h2>
         {% set km_total = expense.distance_km * (2 if expense.round_trip else 1) %}
         <p><strong>Trajet :</strong> {{ expense.departure }} → {{ expense.arrival }}{% if expense.round_trip %} (aller-retour){% endif %}</p>

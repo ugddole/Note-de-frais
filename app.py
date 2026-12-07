@@ -19,6 +19,7 @@ Le premier compte créé devient automatiquement trésorier.
 
 import csv
 import io
+import json
 import os
 import re
 import sqlite3
@@ -72,6 +73,17 @@ DEFAULT_MILEAGE_RATES = [
     ("6", "6 CV", 0.665),
     ("7", "7 CV et plus", 0.697),
 ]
+
+# Barème au-delà de 5 000 km par an : (taux 5 001-20 000, forfait ajouté, taux au-delà de 20 000)
+# Source : service-public.gouv.fr/particuliers/vosdroits/F1132
+HIGH_MILEAGE_RATES = {
+    "3": (0.316, 1065, 0.370),
+    "4": (0.340, 1330, 0.407),
+    "5": (0.357, 1395, 0.427),
+    "6": (0.374, 1457, 0.447),
+    "7": (0.394, 1515, 0.470),
+}
+WEEK_DAYS = ["Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi", "Samedi", "Dimanche"]
 
 app = Flask(__name__)
 app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY", "change-moi-en-production")
@@ -165,6 +177,7 @@ def init_db():
         "waived_at": "TEXT",
         "electric": "INTEGER NOT NULL DEFAULT 0",
         "receipt_id": "INTEGER",
+        "details": "TEXT",  # déclaration annuelle (JSON)
     }.items():
         if col not in expense_cols:
             db.execute(f"ALTER TABLE expenses ADD COLUMN {col} {ddl}")
@@ -666,6 +679,131 @@ def submit_mileage():
     return render_template("submit_mileage.html", rates=rates, form=form, donor=donor)
 
 
+def annual_amount(km, code, base_rate, electric):
+    """Indemnité annuelle selon la tranche de kilométrage."""
+    mid_rate, mid_fixed, top_rate = HIGH_MILEAGE_RATES[code]
+    if km <= 5000:
+        amount = km * base_rate
+    elif km <= 20000:
+        amount = km * mid_rate + mid_fixed
+    else:
+        amount = km * top_rate
+    return round(amount * (1.2 if electric else 1), 2)
+
+
+@app.route("/declaration-annuelle", methods=["GET", "POST"])
+@login_required
+def annual_declaration():
+    user = current_user()
+    db = get_db()
+    rates = get_mileage_rates()
+    rates_by_code = {r["code"]: r for r in rates}
+    this_year = datetime.now().year
+    years = [this_year, this_year - 1]
+    donor = get_donor(user["id"])
+    form = {"year": this_year, "role": "", "days": [], "weekly_km": "", "weeks": "",
+            "trips": [], "fiscal_power": "", "electric": False, "waived": False}
+
+    if request.method == "POST":
+        donor = {k: request.form.get(f"donor_{k}", "").strip() for k in DONOR_FIELDS}
+        trips = [
+            {"departure": d.strip(), "arrival": a.strip(), "km": k.strip()}
+            for d, a, k in zip(request.form.getlist("trip_departure"),
+                               request.form.getlist("trip_arrival"),
+                               request.form.getlist("trip_km"))
+            if d.strip() or a.strip() or k.strip()
+        ]
+        form = {
+            "year": request.form.get("year", type=int),
+            "role": request.form.get("role", "").strip(),
+            "days": [d for d in WEEK_DAYS if d in request.form.getlist("days")],
+            "weekly_km": request.form.get("weekly_km", "").strip(),
+            "weeks": request.form.get("weeks", "").strip(),
+            "trips": trips,
+            "fiscal_power": request.form.get("fiscal_power", ""),
+            "electric": request.form.get("electric") == "1",
+            "waived": request.form.get("waived") == "1",
+        }
+        errors = []
+        weekly = parse_number(form["weekly_km"]) if form["weekly_km"] else 0.0
+        weeks = parse_number(form["weeks"]) if form["weeks"] else 0.0
+        if form["year"] not in years:
+            errors.append("l'année")
+        if not all(donor[k] for k in ("last_name", "first_name", "street", "zip", "city")):
+            errors.append("ton nom, prénom et adresse")
+        if not form["role"]:
+            errors.append("ta fonction dans l'association")
+        if weekly is None or weeks is None or not 0 <= weekly <= 5000 or not 0 <= weeks <= 52 or weeks % 1:
+            errors.append("des km par semaine et un nombre de semaines (0 à 52) valides")
+            weekly = weeks = 0.0
+        elif bool(weekly) != bool(weeks):
+            errors.append("à la fois les km par semaine et le nombre de semaines")
+        elif weekly and not form["days"]:
+            errors.append("tes jours de présence")
+        other_km = 0.0
+        for t in trips:
+            km = parse_number(t["km"])
+            if not t["departure"] or not t["arrival"] or km is None or not 0 < km <= 20000:
+                errors.append("départ, arrivée et km de chaque autre déplacement")
+                break
+            other_km += km
+        total_km = round(weekly * weeks + other_km, 1)
+        if total_km <= 0 and not errors:
+            errors.append("au moins un déplacement")
+        if form["fiscal_power"] not in rates_by_code:
+            errors.append("la puissance fiscale du véhicule")
+
+        # Une seule déclaration annuelle active : la tranche du barème dépend du total
+        already = db.execute(
+            "SELECT 1 FROM expenses WHERE user_id = ? AND details IS NOT NULL "
+            "AND status != 'rejected' AND substr(expense_date, 1, 4) = ?",
+            (user["id"], str(form["year"])),
+        ).fetchone()
+
+        if already:
+            flash(f"Tu as déjà envoyé ta déclaration {form['year']}. Pour la corriger, "
+                  "demande au trésorier de la refuser.", "danger")
+        elif errors:
+            flash("Merci de renseigner " + ", ".join(errors) + ".", "danger")
+        else:
+            code = form["fiscal_power"]
+            amount = annual_amount(total_km, code, rates_by_code[code]["rate"], form["electric"])
+            details = json.dumps({
+                "year": form["year"], "role": form["role"], "days": form["days"],
+                "weekly_km": weekly, "weeks": int(weeks), "trips": trips,
+                "other_km": round(other_km, 1), "total_km": total_km,
+            }, ensure_ascii=False)
+            today = datetime.now().strftime("%Y-%m-%d")
+            expense_id = db.execute(
+                """INSERT INTO expenses
+                   (user_id, category, description, amount, expense_date, status, created_at,
+                    expense_type, distance_km, round_trip, fiscal_power, rate_per_km,
+                    electric, waived, waived_at, details)
+                   VALUES (?, ?, ?, ?, ?, 'pending', ?, 'mileage', ?, 0, ?, ?, ?, ?, ?, ?)""",
+                (
+                    user["id"], MILEAGE_CATEGORY,
+                    f"Déclaration annuelle {form['year']} ({form['role']})", amount,
+                    today if form["year"] == this_year else f"{form['year']}-12-31",
+                    datetime.utcnow().isoformat(), total_km, code, round(amount / total_km, 4),
+                    int(form["electric"]), int(form["waived"]),
+                    today if form["waived"] else None, details,
+                ),
+            ).lastrowid
+            db.execute(
+                f"INSERT OR REPLACE INTO donors (user_id, {', '.join(DONOR_FIELDS)}) "
+                f"VALUES (?{', ?' * len(DONOR_FIELDS)})",
+                (user["id"], *[donor[k] for k in DONOR_FIELDS]),
+            )
+            db.commit()
+            flash(f"Déclaration envoyée au trésorier : {total_km:g} km, {amount:.2f} € ✅", "success")
+            return redirect(url_for("expense_detail", expense_id=expense_id))
+
+    return render_template(
+        "annual_declaration.html", rates=rates, form=form, donor=donor, years=years,
+        week_days=WEEK_DAYS, high_rates=HIGH_MILEAGE_RATES,
+    )
+
+
 @app.route("/bareme-km", methods=["GET", "POST"])
 @treasurer_required
 def mileage_rates():
@@ -704,7 +842,10 @@ def expense_detail(expense_id):
         flash("Tu n'as pas accès à cette note de frais.", "danger")
         return redirect(url_for("dashboard"))
 
-    return render_template("expense_detail.html", expense=expense)
+    return render_template(
+        "expense_detail.html", expense=expense,
+        details=json.loads(expense["details"]) if expense["details"] else None,
+    )
 
 
 @app.route("/uploads/<path:filename>")
@@ -809,7 +950,13 @@ def export_csv():
         is_mileage = e["expense_type"] == "mileage"
         if is_mileage:
             km_total = (e["distance_km"] or 0) * (2 if e["round_trip"] else 1)
-            trajet = f"{e['departure']} → {e['arrival']}" + (" (aller-retour)" if e["round_trip"] else "")
+            if e["details"]:
+                d = json.loads(e["details"])
+                parts = [f"{d['weekly_km']:g} km x {d['weeks']} semaines"] if d["weeks"] else []
+                parts += [f"{t['departure']} → {t['arrival']} ({t['km']} km)" for t in d["trips"]]
+                trajet = " ; ".join(parts)
+            else:
+                trajet = f"{e['departure']} → {e['arrival']}" + (" (aller-retour)" if e["round_trip"] else "")
         writer.writerow([
             e["expense_date"], e["full_name"], e["email"], "" if e["waived"] else e["rib"] or "", e["category"],
             e["description"] or "",
@@ -854,7 +1001,7 @@ def receipts():
                   SUM(e.distance_km * (CASE WHEN e.round_trip THEN 2 ELSE 1 END)) AS km
            FROM expenses e JOIN users u ON u.id = e.user_id
            WHERE e.expense_type = 'mileage' AND e.status != 'rejected'
-           GROUP BY e.user_id, year HAVING km > 5000"""
+           GROUP BY e.user_id, year HAVING km > 5000 AND SUM(e.details IS NULL) > 0"""
     ).fetchall()
     return render_template(
         "receipts.html", to_issue=to_issue, issued=issued, over_limit=over_limit,

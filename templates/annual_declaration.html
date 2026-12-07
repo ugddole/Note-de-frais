@@ -1,0 +1,135 @@
+{% extends "base.html" %}
+{% block title %}Calcul des kilomètres{% endblock %}
+{% block content %}
+<h1>Calcul de mes kilomètres de l'année</h1>
+
+<form method="post" id="annual">
+    <div class="card">
+        <h2>Mes informations</h2>
+        <div class="form-row">
+            <label>Nom <input type="text" name="donor_last_name" value="{{ donor.last_name }}" required></label>
+            <label>Prénom <input type="text" name="donor_first_name" value="{{ donor.first_name }}" required></label>
+        </div>
+        <label>Fonction dans l'association
+            <input type="text" name="role" value="{{ form.role }}" placeholder="Ex : entraîneur, juge, membre du bureau" required>
+        </label>
+        <div class="form-row">
+            <label>N° <input type="text" name="donor_street_number" value="{{ donor.street_number }}"></label>
+            <label>Rue <input type="text" name="donor_street" value="{{ donor.street }}" required></label>
+        </div>
+        <div class="form-row">
+            <label>Code postal <input type="text" name="donor_zip" value="{{ donor.zip }}" required></label>
+            <label>Commune <input type="text" name="donor_city" value="{{ donor.city }}" required></label>
+            <label>Pays <input type="text" name="donor_country" value="{{ donor.country }}"></label>
+        </div>
+    </div>
+
+    <div class="card">
+        <h2>Mes trajets réguliers</h2>
+        <label>Année
+            <select name="year">
+                {% for y in years %}<option value="{{ y }}" {{ 'selected' if form.year == y }}>{{ y }}</option>{% endfor %}
+            </select>
+        </label>
+        <p>Jours de présence</p>
+        {% for d in week_days %}
+        <label class="checkbox-label">
+            <input type="checkbox" name="days" value="{{ d }}" {{ 'checked' if d in form.days }}> {{ d }}
+        </label>
+        {% endfor %}
+        <div class="form-row">
+            <label>Total de km par semaine
+                <input type="number" name="weekly_km" id="weekly_km" step="0.1" min="0" value="{{ form.weekly_km }}">
+            </label>
+            <label>Nombre de semaines
+                <input type="number" name="weeks" id="weeks" step="1" min="0" max="52" value="{{ form.weeks }}">
+            </label>
+        </div>
+    </div>
+
+    <div class="card">
+        <h2>Autres déplacements</h2>
+        <p class="muted small">Indique le nombre total de km de chaque déplacement (aller et retour compris).</p>
+        <div id="trips">
+            {% for t in form.trips or [{"departure": "", "arrival": "", "km": ""}] %}
+            <div class="form-row trip">
+                <label>Lieu de départ <input type="text" name="trip_departure" value="{{ t.departure }}"></label>
+                <label>Lieu d'arrivée <input type="text" name="trip_arrival" value="{{ t.arrival }}"></label>
+                <label>Nombre de km <input type="number" name="trip_km" step="0.1" min="0" value="{{ t.km }}"></label>
+                <button type="button" class="btn btn-ghost btn-small remove">Retirer</button>
+            </div>
+            {% endfor %}
+        </div>
+        <button type="button" class="btn btn-ghost" id="add">+ Ajouter un déplacement</button>
+    </div>
+
+    <div class="card">
+        <h2>Récapitulatif de l'année</h2>
+        <label>Puissance fiscale du véhicule (carte grise, case P.6)
+            <select name="fiscal_power" id="fiscal_power" required>
+                <option value="">— Choisir —</option>
+                {% for r in rates %}
+                <option value="{{ r.code }}" data-rate="{{ r.rate }}" data-high="{{ high_rates[r.code]|join(' ') }}" {{ 'selected' if form.fiscal_power == r.code }}>{{ r.label }}</option>
+                {% endfor %}
+            </select>
+        </label>
+        <label class="checkbox-label">
+            <input type="checkbox" name="electric" value="1" id="electric" {{ 'checked' if form.electric }}> Véhicule 100 % électrique
+        </label>
+        <table class="table" aria-live="polite">
+            <tr><td>Trajets réguliers</td><td id="r_regular">0 km</td></tr>
+            <tr><td>Autres déplacements</td><td id="r_other">0 km</td></tr>
+            <tr><td><strong>Total de km de l'année</strong></td><td><strong id="r_total">0 km</strong></td></tr>
+            <tr><td><strong>Montant</strong></td><td><strong id="r_amount">—</strong></td></tr>
+        </table>
+        <label class="checkbox-label">
+            <input type="checkbox" name="waived" value="1" {{ 'checked' if form.waived }}>
+            Je renonce expressément au remboursement de ces frais et les laisse à l'association en tant que don (reçu fiscal).
+        </label>
+        <button type="submit" class="btn btn-primary">Envoyer au trésorier</button>
+    </div>
+</form>
+
+<script>
+(function () {
+    const form = document.getElementById("annual");
+    const trips = document.getElementById("trips");
+    const num = v => parseFloat(String(v).replace(",", ".")) || 0;
+    const fmt = n => n.toLocaleString("fr-FR", { maximumFractionDigits: 1 });
+    const set = (id, text) => document.getElementById(id).textContent = text;
+
+    function update() {
+        const regular = num(document.getElementById("weekly_km").value) * num(document.getElementById("weeks").value);
+        let other = 0;
+        trips.querySelectorAll('[name="trip_km"]').forEach(i => other += num(i.value));
+        const total = Math.round((regular + other) * 10) / 10;
+        set("r_regular", fmt(regular) + " km");
+        set("r_other", fmt(other) + " km");
+        set("r_total", fmt(total) + " km");
+        const select = document.getElementById("fiscal_power");
+        const opt = select.options[select.selectedIndex];
+        if (!select.value || !total) { set("r_amount", "—"); return; }
+        const [mid, fixed, top] = opt.dataset.high.split(" ").map(Number);
+        let amount = total <= 5000 ? total * Number(opt.dataset.rate)
+                   : total <= 20000 ? total * mid + fixed : total * top;
+        if (document.getElementById("electric").checked) amount *= 1.2;
+        set("r_amount", amount.toLocaleString("fr-FR", { style: "currency", currency: "EUR" }));
+    }
+    document.getElementById("add").addEventListener("click", () => {
+        const row = trips.querySelector(".trip").cloneNode(true);
+        row.querySelectorAll("input").forEach(i => i.value = "");
+        trips.appendChild(row);
+    });
+    trips.addEventListener("click", e => {
+        if (!e.target.classList.contains("remove")) return;
+        const row = e.target.closest(".trip");
+        if (trips.children.length > 1) row.remove();
+        else row.querySelectorAll("input").forEach(i => i.value = "");
+        update();
+    });
+    form.addEventListener("input", update);
+    form.addEventListener("change", update);
+    update();
+})();
+</script>
+{% endblock %}
