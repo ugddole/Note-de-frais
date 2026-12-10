@@ -717,6 +717,20 @@ def annual_declaration():
 
     if request.method == "POST":
         donor = {k: request.form.get(f"donor_{k}", "").strip() for k in DONOR_FIELDS}
+        # Correction des coordonnées seules : aucune déclaration n'est créée
+        if request.form.get("action") == "save_donor":
+            if not all(donor[k] for k in ("last_name", "first_name", "street", "zip", "city")):
+                flash("Merci de renseigner ton nom, prénom et adresse.", "danger")
+            else:
+                db.execute(
+                    f"INSERT OR REPLACE INTO donors (user_id, {', '.join(DONOR_FIELDS)}) "
+                    f"VALUES (?{', ?' * len(DONOR_FIELDS)})",
+                    (user["id"], *[donor[k] for k in DONOR_FIELDS]),
+                )
+                db.commit()
+                flash("Coordonnées enregistrées ✅ Un reçu déjà créé ne change pas : "
+                      "le trésorier doit l'annuler puis le recréer.", "success")
+            return redirect(url_for("annual_declaration"))
         columns = ("date", "reason", "departure", "arrival", "km")
         trips = [
             dict(zip(columns, (value.strip() for value in row)))

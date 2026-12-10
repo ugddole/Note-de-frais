@@ -4,6 +4,8 @@
 <h1>Calcul de mes kilomètres de l'année</h1>
 
 <form method="post" id="annual">
+    <!-- La touche Entrée garde son effet habituel (premier bouton d'envoi du formulaire) -->
+    <button type="submit" name="action" value="cerfa" hidden tabindex="-1"></button>
     <div class="card">
         <h2>Mes informations</h2>
         <div class="form-row">
@@ -22,6 +24,7 @@
             <label>Commune <input type="text" name="donor_city" value="{{ donor.city }}" required></label>
             <label>Pays <input type="text" name="donor_country" value="{{ donor.country }}"></label>
         </div>
+        <button type="submit" name="action" value="save_donor" class="btn btn-ghost" formnovalidate>Corriger mes coordonnées</button>
     </div>
 
     <div class="card">
