@@ -85,10 +85,11 @@
             <tr><td><strong>Montant</strong></td><td><strong id="r_amount">—</strong></td></tr>
         </table>
         <label class="checkbox-label">
-            <input type="checkbox" name="waived" value="1" {{ 'checked' if form.waived }}>
+            <input type="checkbox" name="waived" value="1" id="waived" {{ 'checked' if form.waived }}>
             Je renonce expressément au remboursement de ces frais et les laisse à l'association en tant que don (reçu fiscal).
         </label>
-        <button type="submit" class="btn btn-primary">Envoyer au trésorier</button>
+        <button type="submit" name="action" value="cerfa" class="btn btn-primary">Générer mon Cerfa</button>
+        <button type="submit" name="action" value="reimburse" class="btn btn-ghost btn-small" id="reimburse">Je préfère être remboursé(e)</button>
     </div>
 </form>
 
@@ -105,6 +106,7 @@
         let other = 0;
         trips.querySelectorAll('[name="trip_km"]').forEach(i => other += num(i.value));
         const total = Math.round((regular + other) * 10) / 10;
+        document.getElementById("reimburse").hidden = document.getElementById("waived").checked;
         set("r_regular", fmt(regular) + " km");
         set("r_other", fmt(other) + " km");
         set("r_total", fmt(total) + " km");

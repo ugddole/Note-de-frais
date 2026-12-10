@@ -8,12 +8,16 @@ import io
 import os
 
 from pypdf import PdfReader, PdfWriter
+from reportlab.lib.utils import ImageReader
 from reportlab.pdfbase.pdfmetrics import stringWidth
 from reportlab.pdfgen import canvas
 
 TEMPLATE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cerfa", "2041-rd.pdf")
 HEIGHT = 842
 FONT = "Helvetica-Bold"
+# Cadre « Date et signature » (page 2)
+SIGN_DATE_X, SIGN_DATE_TOP = 309, 631
+SIGN_X, SIGN_TOP, SIGN_W, SIGN_H = 392, 614, 126, 78
 
 UNITS = ["zéro", "un", "deux", "trois", "quatre", "cinq", "six", "sept", "huit", "neuf",
          "dix", "onze", "douze", "treize", "quatorze", "quinze", "seize"]
@@ -89,8 +93,11 @@ def _tick(c, x, top):
     c.drawString(x + 0.5, HEIGHT - top - 8.5, "X")
 
 
-def build_receipt(org, donor, number, amount, donation_date):
-    """Retourne les octets du PDF rempli. donation_date au format AAAA-MM-JJ."""
+def build_receipt(org, donor, number, amount, donation_date, signature=None, signed_on=None):
+    """Retourne les octets du PDF rempli. Dates au format AAAA-MM-JJ.
+
+    signature : chemin de l'image tampon + signature ; sans elle, le cadre reste vide.
+    """
     layers = [io.BytesIO(), io.BytesIO()]
 
     c = canvas.Canvas(layers[0], pagesize=(595, HEIGHT))
@@ -129,7 +136,12 @@ def build_receipt(org, donor, number, amount, donation_date):
     _tick(c, 99.4, 439.6)  # article 200 du CGI
     _tick(c, 482.9, 476.5)  # forme du don : autres
     _tick(c, 34, 533.4)    # frais engagés par les bénévoles
-    c.save()  # date et signature : laissées vides, à signer à la main
+    if signature:
+        y, m, d = signed_on.split("-")
+        _write(c, SIGN_DATE_X, SIGN_DATE_TOP, f"{d} / {m} / {y}", 90)
+        c.drawImage(ImageReader(signature), SIGN_X, HEIGHT - SIGN_TOP - SIGN_H, SIGN_W, SIGN_H,
+                    mask="auto", preserveAspectRatio=True, anchor="nw")
+    c.save()  # sans signature : date et cadre à remplir à la main
 
     writer = PdfWriter(clone_from=PdfReader(TEMPLATE))
     for page, layer in zip(writer.pages, layers):

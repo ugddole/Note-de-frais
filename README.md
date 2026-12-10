@@ -76,7 +76,10 @@ l'export CSV.
 1. Le trésorier renseigne une fois l'association dans **Reçus fiscaux**.
 2. Le bénévole saisit ses km et coche « Je renonce expressément au remboursement ».
 3. Le trésorier valide la note, puis crée le reçu (un par bénévole et par année
-   de renonciation). Le PDF est à dater, signer et remettre au bénévole.
+   de renonciation). Si le tampon-signature est enregistré (page **Reçus fiscaux**),
+   le PDF est daté et signé, et le bénévole le télécharge depuis sa note.
+4. Sur « Calcul km », le bouton **Générer mon Cerfa** donne immédiatement le reçu
+   signé au trésorier lui-même ; pour les autres, il passe d'abord par l'étape 3.
 
 ## Déploiement sur Railway
 

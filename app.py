@@ -50,9 +50,21 @@ UPLOAD_DIR = os.path.join(STORAGE_DIR, "uploads")
 ALLOWED_EXTENSIONS = {"png", "jpg", "jpeg", "webp", "heic", "pdf"}
 MAX_CONTENT_LENGTH = 12 * 1024 * 1024  # 12 Mo par photo
 RECEIPT_DIR = os.path.join(STORAGE_DIR, "recus_fiscaux")
+# Tampon + signature : sur le volume uniquement, jamais dans le dépôt (public)
+SIGNATURE_PATH = os.path.join(STORAGE_DIR, "signature.png")
 
 # Informations de l'association reportées sur le reçu fiscal (Cerfa 2041-RD)
 ORG_FIELDS = ("name", "registration", "street_number", "street", "zip", "city", "country", "purpose")
+# Valeurs par défaut (avis SIRENE + objet déclaré au RNA), modifiables dans « Reçus fiscaux »
+ORG_DEFAULTS = {
+    "name": "Union Gymnique Doloise",
+    "registration": "SIREN 445 382 948 - RNA W391000333",
+    "street_number": "8 bis", "street": "rue des Vergers",
+    "zip": "39100", "city": "Crissey", "country": "France",
+    "purpose": "Développer, par les activités physiques, sportives et culturelles, l'équilibre, la santé, "
+               "l'épanouissement de chacun et créer entre tous ses membres des liens d'amitié, "
+               "de solidarité et de fraternité.",
+}
 DONOR_FIELDS = ("last_name", "first_name", "street_number", "street", "zip", "city", "country")
 
 CATEGORIES = [
@@ -259,9 +271,8 @@ def get_mileage_rates():
 
 def get_organisation():
     rows = get_db().execute("SELECT key, value FROM organisation").fetchall()
-    org = {k: "" for k in ORG_FIELDS}
-    org["country"] = "France"
-    org.update({r["key"]: r["value"] for r in rows})
+    org = dict(ORG_DEFAULTS)
+    org.update({r["key"]: r["value"] for r in rows if r["value"]})
     return org
 
 
@@ -723,6 +734,9 @@ def annual_declaration():
             "electric": request.form.get("electric") == "1",
             "waived": request.form.get("waived") == "1",
         }
+        wants_cerfa = request.form.get("action") != "reimburse"
+        if not wants_cerfa:
+            form["waived"] = False
         errors = []
         weekly = parse_number(form["weekly_km"]) if form["weekly_km"] else 0.0
         weeks = parse_number(form["weeks"]) if form["weeks"] else 0.0
@@ -762,6 +776,9 @@ def annual_declaration():
             (user["id"], str(form["year"])),
         ).fetchone()
 
+        if wants_cerfa and not form["waived"]:
+            errors.append("la case de renonciation au remboursement (obligatoire pour un Cerfa)")
+
         if already:
             flash(f"Tu as déjà envoyé ta déclaration {form['year']}. Pour la corriger, "
                   "demande au trésorier de la refuser.", "danger")
@@ -797,7 +814,26 @@ def annual_declaration():
                 (user["id"], *[donor[k] for k in DONOR_FIELDS]),
             )
             db.commit()
-            flash(f"Déclaration envoyée au trésorier : {total_km:g} km, {amount:.2f} € ✅", "success")
+            summary = f"{total_km:g} km, {amount:.2f} €"
+            # Seul le trésorier obtient un reçu signé immédiatement ; les autres
+            # déclarations sont vérifiées avant que la signature soit apposée.
+            if (wants_cerfa and user["role"] == "treasurer" and os.path.exists(SIGNATURE_PATH)
+                    and organisation_complete(get_organisation())):
+                db.execute(
+                    "UPDATE expenses SET status = 'approved', reviewed_at = ? WHERE id = ?",
+                    (datetime.utcnow().isoformat(), expense_id),
+                )
+                db.commit()
+                create_receipt(user["id"], int(today[:4]))
+                flash(f"Ton Cerfa est prêt ({summary}) ✅", "success")
+            elif wants_cerfa and user["role"] == "treasurer":
+                flash("Déclaration enregistrée. Pour obtenir le Cerfa signé, complète l'association et "
+                      "ajoute ta signature dans « Reçus fiscaux », puis valide la note et crée le reçu.", "warning")
+            elif wants_cerfa:
+                flash(f"Demande de Cerfa enregistrée ({summary}). Il sera téléchargeable ici "
+                      "après vérification par le trésorier ✅", "success")
+            else:
+                flash(f"Déclaration envoyée au trésorier : {summary} ✅", "success")
             return redirect(url_for("expense_detail", expense_id=expense_id))
 
     return render_template(
@@ -844,8 +880,11 @@ def expense_detail(expense_id):
         flash("Tu n'as pas accès à cette note de frais.", "danger")
         return redirect(url_for("dashboard"))
 
+    receipt = db.execute(
+        "SELECT * FROM receipts WHERE id = ? AND cancelled_at IS NULL", (expense["receipt_id"],)
+    ).fetchone()
     return render_template(
-        "expense_detail.html", expense=expense,
+        "expense_detail.html", expense=expense, receipt=receipt,
         details=json.loads(expense["details"]) if expense["details"] else None,
     )
 
@@ -1011,7 +1050,7 @@ def receipts():
     ).fetchall()
     return render_template(
         "receipts.html", to_issue=to_issue, issued=issued, over_limit=over_limit,
-        org=get_organisation(),
+        org=get_organisation(), has_signature=os.path.exists(SIGNATURE_PATH),
     )
 
 
@@ -1029,17 +1068,13 @@ def save_organisation():
     return redirect(url_for("receipts"))
 
 
-@app.route("/recus-fiscaux/emettre", methods=["POST"])
-@treasurer_required
-def issue_receipt():
-    db = get_db()
-    user_id = request.form.get("user_id", type=int)
-    year = request.form.get("year", type=int)
-    org = get_organisation()
-    if not all(org[k] for k in ("name", "registration", "street", "zip", "city", "purpose")):
-        flash("Complète d'abord les informations de l'association.", "danger")
-        return redirect(url_for("receipts"))
+def organisation_complete(org):
+    return all(org[k] for k in ("name", "registration", "street", "zip", "city", "purpose"))
 
+
+def create_receipt(user_id, year):
+    """Crée le reçu des notes abandonnées et validées ; retourne (id, numéro) ou None."""
+    db = get_db()
     db.execute("BEGIN IMMEDIATE")  # évite deux reçus pour les mêmes notes (double clic)
     notes = db.execute(
         """SELECT * FROM expenses WHERE user_id = ? AND waived = 1 AND status = 'approved'
@@ -1048,34 +1083,79 @@ def issue_receipt():
     ).fetchall()
     if not notes:
         db.rollback()
-        flash("Aucune note validée à inclure dans un reçu.", "warning")
-        return redirect(url_for("receipts"))
+        return None
 
     amount = round(sum(n["amount"] for n in notes), 2)
     seq = db.execute("SELECT COUNT(*) FROM receipts WHERE year = ?", (year,)).fetchone()[0] + 1
     number = f"{year}-{seq:03d}"
-    pdf = build_receipt(org, get_donor(user_id), number, amount, max(n["waived_at"] for n in notes))
+    today = datetime.now().strftime("%Y-%m-%d")
+    pdf = build_receipt(
+        get_organisation(), get_donor(user_id), number, amount, max(n["waived_at"] for n in notes),
+        signature=SIGNATURE_PATH if os.path.exists(SIGNATURE_PATH) else None, signed_on=today,
+    )
     with open(os.path.join(RECEIPT_DIR, f"{number}.pdf"), "wb") as f:
         f.write(pdf)
     receipt_id = db.execute(
         "INSERT INTO receipts (number, user_id, year, amount, issued_at) VALUES (?, ?, ?, ?, ?)",
-        (number, user_id, year, amount, datetime.now().strftime("%Y-%m-%d")),
+        (number, user_id, year, amount, today),
     ).lastrowid
     db.executemany(
         "UPDATE expenses SET receipt_id = ? WHERE id = ?", [(receipt_id, n["id"]) for n in notes]
     )
     db.commit()
-    flash(f"Reçu {number} créé. Télécharge-le, signe-le et remets-le au bénévole.", "success")
+    return receipt_id, number
+
+
+@app.route("/recus-fiscaux/emettre", methods=["POST"])
+@treasurer_required
+def issue_receipt():
+    user_id = request.form.get("user_id", type=int)
+    year = request.form.get("year", type=int)
+    if not organisation_complete(get_organisation()):
+        flash("Complète d'abord les informations de l'association.", "danger")
+        return redirect(url_for("receipts"))
+    receipt = create_receipt(user_id, year)
+    if not receipt:
+        flash("Aucune note validée à inclure dans un reçu.", "warning")
+    elif os.path.exists(SIGNATURE_PATH):
+        flash(f"Reçu {receipt[1]} créé et signé. Le bénévole peut le télécharger depuis sa note.", "success")
+    else:
+        flash(f"Reçu {receipt[1]} créé. Télécharge-le, signe-le et remets-le au bénévole.", "success")
+    return redirect(url_for("receipts"))
+
+
+@app.route("/recus-fiscaux/signature", methods=["POST"])
+@treasurer_required
+def save_signature():
+    from PIL import Image, ImageOps
+
+    file = request.files.get("signature")
+    try:
+        src = ImageOps.exif_transpose(Image.open(file.stream)).convert("RGBA")
+        # un PNG déjà détouré est d'abord reposé sur du blanc
+        img = Image.alpha_composite(Image.new("RGBA", src.size, "white"), src).convert("RGB")
+        img.thumbnail((1200, 1200))
+        # fond blanc rendu transparent pour ne pas masquer le formulaire
+        alpha = img.convert("L").point(lambda v: 0 if v > 215 else 255)
+        box = alpha.getbbox()
+        img.putalpha(alpha)
+        img.crop(box).save(SIGNATURE_PATH, "PNG")
+    except Exception:
+        flash("Image illisible : choisis une photo ou un PNG/JPG de ta signature.", "danger")
+    else:
+        flash("Signature enregistrée : elle sera apposée sur les prochains reçus.", "success")
     return redirect(url_for("receipts"))
 
 
 @app.route("/recus-fiscaux/<int:receipt_id>.pdf")
-@treasurer_required
+@login_required
 def download_receipt(receipt_id):
-    row = get_db().execute("SELECT number FROM receipts WHERE id = ?", (receipt_id,)).fetchone()
-    if not row:
+    user = current_user()
+    row = get_db().execute("SELECT * FROM receipts WHERE id = ?", (receipt_id,)).fetchone()
+    if not row or (user["role"] != "treasurer"
+                   and (row["user_id"] != user["id"] or row["cancelled_at"])):
         flash("Reçu introuvable.", "danger")
-        return redirect(url_for("receipts"))
+        return redirect(url_for("dashboard"))
     return send_from_directory(RECEIPT_DIR, f"{row['number']}.pdf", as_attachment=True,
                                download_name=f"recu-fiscal-{row['number']}.pdf")
 

@@ -42,6 +42,9 @@
         <p><strong>Description :</strong> {{ expense.description or "—" }}</p>
         {% if expense.waived %}
         <p><strong>🎁 Abandon de frais :</strong> renonciation au remboursement déclarée le {{ expense.waived_at }}{% if expense.receipt_id %} (reçu fiscal émis){% endif %}</p>
+        {% if receipt %}
+        <p><a class="btn btn-primary" href="{{ url_for('download_receipt', receipt_id=receipt.id) }}">⬇ Télécharger le Cerfa {{ receipt.number }}</a></p>
+        {% endif %}
         {% endif %}
         {% if expense.electric %}<p>Véhicule électrique : barème majoré de 20 %.</p>{% endif %}
         <p><strong>Montant :</strong> {{ "%.2f"|format(expense.amount) if expense.amount else "—" }} €</p>

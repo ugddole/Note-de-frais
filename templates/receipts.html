@@ -58,6 +58,15 @@
 {% endif %}
 
 <div class="card">
+    <h2>Tampon et signature (apposés sur les reçus)</h2>
+    <p class="muted small">{% if has_signature %}✅ Signature enregistrée.{% else %}Aucune signature : les reçus sont à signer à la main.{% endif %} Image sur fond blanc.</p>
+    <form method="post" action="{{ url_for('save_signature') }}" enctype="multipart/form-data">
+        <input type="file" name="signature" accept="image/*" required>
+        <button type="submit" class="btn btn-primary">Enregistrer la signature</button>
+    </form>
+</div>
+
+<div class="card">
     <h2>L'association (reporté sur chaque reçu)</h2>
     <p class="muted small">Le reçu coche : organisme d'intérêt général, association loi 1901, article 200 du CGI, forme du don « Autres », nature « frais engagés par les bénévoles ».</p>
     <form method="post" action="{{ url_for('save_organisation') }}">
@@ -72,7 +81,7 @@
             <label>Commune <input type="text" name="city" value="{{ org.city }}" required></label>
             <label>Pays <input type="text" name="country" value="{{ org.country }}"></label>
         </div>
-        <label>Objet de l'association <input type="text" name="purpose" value="{{ org.purpose }}" maxlength="180" required></label>
+        <label>Objet de l'association <input type="text" name="purpose" value="{{ org.purpose }}" maxlength="250" required></label>
         <button type="submit" class="btn btn-primary">Enregistrer</button>
     </form>
 </div>
